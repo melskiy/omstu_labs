@@ -50,7 +50,8 @@ def init_database_schemas():
         '01_init_schema.sql',
         '02_dds_schema.sql',
         '03_functions.sql',
-        '04_mart.sql'
+        '04_mart.sql',
+        '05_quality_results.sql'
     ]
     for script in scripts:
         apply_sql_file(script)
