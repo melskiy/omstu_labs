@@ -11,24 +11,27 @@ STREAMLIT_DIR = Path(__file__).resolve().parent
 APP_DIR = STREAMLIT_DIR.parent
 PROJECT_ROOT = APP_DIR.parent
 
-for p in (str(PROJECT_ROOT), str(APP_DIR), str(STREAMLIT_DIR)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+# Корень проекта должен предшествовать каталогу с файлом streamlit/app.py.
+for p in (str(STREAMLIT_DIR), str(APP_DIR), str(PROJECT_ROOT)):
+    if p in sys.path:
+        sys.path.remove(p)
+    sys.path.insert(0, p)
 
 import streamlit as st
 import pandas as pd
 from datetime import date
 from utils import check_db_health, query_postgres, get_pg_conn
+from app.data_quality import run_quality_checks
 
 try:
     from app.loader import load_csv_to_source
     from app.generator import generate_two_sequential_batches
-    from app.etl import init_database_schemas, run_source_to_staging, run_staging_to_ods, run_ods_to_dds, run_refresh_mart
+    from app.etl import init_database_schemas, run_full_pipeline, run_source_to_staging, run_staging_to_ods, run_ods_to_dds, run_refresh_mart
     from app.clickhouse_transfer import transfer_mart_to_clickhouse
 except ImportError:
     from loader import load_csv_to_source
     from generator import generate_two_sequential_batches
-    from etl import init_database_schemas, run_source_to_staging, run_staging_to_ods, run_ods_to_dds, run_refresh_mart
+    from etl import init_database_schemas, run_full_pipeline, run_source_to_staging, run_staging_to_ods, run_ods_to_dds, run_refresh_mart
     from clickhouse_transfer import transfer_mart_to_clickhouse
 
 st.set_page_config(
@@ -41,12 +44,14 @@ st.set_page_config(
 st.title("🎵 Платформа аналитики музыкальных треков (DWH & Analytics)")
 st.markdown("""
 **Единое интерактивное аналитическое приложение**, объединяющее требования двух дисциплин:
-- **«Администрирование больших данных»** (Лабораторные работы №1 и №2):
+- **«Администрирование больших данных»** (Лабораторные работы №1–3):
   * Многослойное DWH: `SOURCE` $\\rightarrow$ `STAGING` $\\rightarrow$ `ODS` $\\rightarrow$ `DDS` («снежинка»)
   * Инкрементальная загрузка, генерация синтетических данных, аналитическая витрина, перенос в ClickHouse.
-- **«Высокопроизводительная обработка и анализ данных»** (Лабораторные работы №1 и №2):
+  * Автоматические проверки качества после сквозной загрузки.
+- **«Высокопроизводительная обработка и анализ данных»** (Лабораторные работы №1–3):
   * Интерактивный исследовательский анализ данных (EDA) и формулирование алгоритмов очистки.
   * Анализ и сопоставление данных хранилища, оценка качества, аудит и сверка витрин (PostgreSQL vs ClickHouse).
+  * Результаты и история проверок на странице «Контроль качества данных».
 """)
 
 st.divider()
@@ -107,20 +112,18 @@ st.caption("Позволяет выполнить каждый шаг лабор
 if st.button("🚀 ВЫПОЛНИТЬ СКВОЗНОЙ ETL (SOURCE → STAGING → ODS → DDS → MART → ClickHouse)", type="primary", use_container_width=True):
     with st.spinner("Запуск сквозного пайплайна для всех партий данных..."):
         try:
-            # 1. Перенос в staging
-            run_source_to_staging()
-            # 2. Инкремент в ods
-            run_staging_to_ods(date(2024, 1, 1), date(2024, 6, 30))
-            # 3. DDS снежинка
-            run_ods_to_dds(date(2024, 1, 1), date(2024, 6, 30))
-            # 4. Обновление витрины
-            run_refresh_mart(date(2024, 1, 1), date(2024, 6, 30))
-            # 5. Синхронизация с ClickHouse
+            p_sdt, p_edt = date(2024, 1, 1), date(2024, 6, 30)
+            run_full_pipeline(p_sdt, p_edt)
             transfer_mart_to_clickhouse()
-            st.success("🎉 Полный цикл успешно выполнен! Все слои DWH и витрина ClickHouse на 100% согласованы!")
+            run_id, _ = run_quality_checks(p_sdt, p_edt, "Сквозной ETL")
+            query_postgres.clear()
+            st.session_state["etl_quality_run"] = run_id
             st.rerun()
         except Exception as e:
             st.error(f"Ошибка выполнения сквозного пайплайна: {e}")
+
+if run_id := st.session_state.pop("etl_quality_run", None):
+    st.success(f"Загрузка завершена. Результаты проверок сохранены, запуск {run_id}.")
 
 ctrl_col1, ctrl_col2, ctrl_col3 = st.columns(3)
 
